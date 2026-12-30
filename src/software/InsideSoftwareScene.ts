@@ -838,14 +838,21 @@ export class InsideSoftwareScene extends xb.Script {
     this.camDist = THREE.MathUtils.lerp(this.camDist, this.targetDist, alpha);
     this.lookCurrent.lerp(this.lookTarget, alpha);
 
+    // A portrait viewport has less horizontal field of view. Pull back
+    // without changing the user's orbit/zoom target or the shared scene scale.
+    const camera = xb.core.camera as THREE.PerspectiveCamera;
+    const aspect = Number.isFinite(camera.aspect) && camera.aspect > 0 ? camera.aspect : 1;
+    const portrait = THREE.MathUtils.clamp(1 - aspect, 0, 0.65);
+    const framedDistance = this.camDist * (1 + portrait * 0.95);
+    const centerY = this.lookCurrent.y - portrait * 0.38;
     const cosP = Math.cos(this.camPitch);
     const sinP = Math.sin(this.camPitch);
-    const cx = this.lookCurrent.x + Math.sin(this.camYaw) * cosP * this.camDist;
-    const cy = this.lookCurrent.y + sinP * this.camDist;
-    const cz = this.lookCurrent.z + Math.cos(this.camYaw) * cosP * this.camDist;
+    const cx = this.lookCurrent.x + Math.sin(this.camYaw) * cosP * framedDistance;
+    const cy = centerY + sinP * framedDistance;
+    const cz = this.lookCurrent.z + Math.cos(this.camYaw) * cosP * framedDistance;
 
-    xb.core.camera.position.set(cx, cy, cz);
-    xb.core.camera.lookAt(this.lookCurrent);
+    camera.position.set(cx, cy, cz);
+    camera.lookAt(this.lookCurrent.x, centerY, this.lookCurrent.z);
   }
 
   update() {
