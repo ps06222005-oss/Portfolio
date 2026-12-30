@@ -55,6 +55,7 @@ function showTransientNotice(message: string) {
 class RouteCurtain {
   private readonly el: HTMLDivElement;
   private readonly label: HTMLSpanElement;
+  private hideTimer: number | undefined;
 
   constructor() {
     this.el = document.createElement('div');
@@ -69,6 +70,7 @@ class RouteCurtain {
   }
 
   public show(direction: 'to-software' | 'to-journal', text: string) {
+    window.clearTimeout(this.hideTimer);
     this.label.textContent = text;
     this.el.classList.remove('is-leaving', 'is-to-software', 'is-to-journal');
     this.el.classList.add(
@@ -84,12 +86,14 @@ class RouteCurtain {
   public hide() {
     if (!this.el.classList.contains('is-active')) return;
     this.el.classList.add('is-leaving');
-    window.setTimeout(() => {
+    window.clearTimeout(this.hideTimer);
+    this.hideTimer = window.setTimeout(() => {
       this.el.classList.remove('is-active', 'is-leaving', 'is-to-software', 'is-to-journal');
     }, 380);
   }
 
   public dispose() {
+    window.clearTimeout(this.hideTimer);
     this.el.remove();
   }
 }
@@ -104,6 +108,9 @@ document.addEventListener('DOMContentLoaded', () => {
   let softwareEngine: SoftwareEngineController | null = null;
   let softwareHud: SoftwareHUD | null = null;
   let loadPromise: Promise<void> | null = null;
+  let wantsSoftware = false;
+  let transitionVersion = 0;
+  let pendingProjectId: string | undefined;
 
   const curtain = new RouteCurtain();
 
@@ -131,7 +138,9 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   const exitToJournal = (updateHistory = true) => {
-    if (!softwareActive && !loadPromise) return;
+    if (!softwareActive && !loadPromise && !wantsSoftware) return;
+    wantsSoftware = false;
+    const version = ++transitionVersion;
     curtain.show('to-journal', 'THE PRODUCT JOURNAL');
 
     if (updateHistory) {
@@ -142,6 +151,7 @@ document.addEventListener('DOMContentLoaded', () => {
     softwareHud?.hide();
 
     window.setTimeout(() => {
+      if (version !== transitionVersion || wantsSoftware) return;
       applyJournalBody();
       journal.show();
       window.scrollTo({ top: savedScrollY, behavior: 'auto' });
@@ -150,9 +160,12 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   const enterSoftware = async (projectId?: string, updateHistory = true) => {
-    if (!softwareActive) {
+    if (!softwareActive && !wantsSoftware) {
       savedScrollY = window.scrollY;
     }
+    wantsSoftware = true;
+    pendingProjectId = projectId;
+    const version = ++transitionVersion;
 
     if (updateHistory) {
       setRouteHash(true);
@@ -161,6 +174,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (softwareEngine && softwareHud) {
       curtain.show('to-software', 'INSIDE THE SOFTWARE');
       window.setTimeout(() => {
+        if (version !== transitionVersion || !wantsSoftware) return;
         journal.hide();
         applySoftwareBody();
         softwareEngine?.setPaused(false);
@@ -170,13 +184,18 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    if (loadPromise) return;
+    if (loadPromise) {
+      curtain.show('to-software', 'LOADING 3D ARCHITECTURE');
+      return;
+    }
 
     curtain.show('to-software', 'LOADING 3D ARCHITECTURE');
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
     const safetyTimer = window.setTimeout(() => {
-      if (!softwareEngine) {
+      if (!softwareEngine && wantsSoftware) {
+        wantsSoftware = false;
+        ++transitionVersion;
         curtain.hide();
         setRouteHash(false);
         applyJournalBody();
@@ -189,7 +208,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     loadPromise = Promise.all([import('./xrEntry'), import('./software/SoftwareHUD')])
       .then(async ([{ initSoftwareEngine }, { SoftwareHUD: SoftwareHUDCtor }]) => {
-        curtain.setLabel('INITIALIZING DIORAMA');
+        if (wantsSoftware) curtain.setLabel('INITIALIZING DIORAMA');
 
         const hud = new SoftwareHUDCtor({
           onSelectStation(station) {
@@ -221,16 +240,28 @@ document.addEventListener('DOMContentLoaded', () => {
         softwareHud = hud;
         softwareEngine = engine;
 
+        if (!wantsSoftware) {
+          engine.setPaused(true);
+          hud.hide();
+          return;
+        }
+
         journal.hide();
         applySoftwareBody();
         engine.setPaused(false);
-        hud.show(projectId);
+        hud.show(pendingProjectId);
 
-        window.setTimeout(() => curtain.hide(), reduced ? 0 : 180);
+        const completedVersion = transitionVersion;
+        window.setTimeout(() => {
+          if (completedVersion === transitionVersion && wantsSoftware) curtain.hide();
+        }, reduced ? 0 : 180);
       })
       .catch((err) => {
         window.clearTimeout(safetyTimer);
         console.warn('Inside the Software fallback activated:', err);
+        if (!wantsSoftware) return;
+        wantsSoftware = false;
+        ++transitionVersion;
         setRouteHash(false);
         applyJournalBody();
         journal.show();
@@ -249,7 +280,7 @@ document.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('popstate', () => {
     if (isExperienceRoute()) {
       void enterSoftware(undefined, false);
-    } else if (softwareActive) {
+    } else if (softwareActive || wantsSoftware || loadPromise) {
       exitToJournal(false);
     }
   });
