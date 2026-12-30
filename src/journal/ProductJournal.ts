@@ -86,7 +86,6 @@ export class ProductJournal {
     const github = PORTFOLIO_DATA.socials.find((s) => s.id === 'github')!;
     const linkedin = PORTFOLIO_DATA.socials.find((s) => s.id === 'linkedin')!;
     const publicSite = PORTFOLIO_DATA.socials.find((s) => s.id === 'portfolio')!;
-    const flagship = FEATURED_PROJECTS[0];
 
     this.root.innerHTML = `
       <div class="pj-shell">
@@ -156,26 +155,21 @@ export class ProductJournal {
                 </div>
               </div>
 
-              <figure class="pj-hero-plate" data-pj-cursor="Read" data-pj-open-case="${flagship.id}" role="button" tabindex="0" aria-label="Open ${flagship.name} case study">
-                <div class="pj-plate-frame">
-                  ${renderJournalPlate(flagship)}
-                </div>
-                <figcaption class="pj-plate-caption">
-                  Conceptual visualization · ${flagship.name}
-                </figcaption>
-              </figure>
+              <div class="pj-edition-cover">
+                <div class="pj-edition-top"><span>THE PRODUCT JOURNAL</span><span>01 — 04</span></div>
+                <div class="pj-edition-title" aria-hidden="true">Ideas<br />into <em>apps.</em></div>
+                <nav class="pj-edition-index" aria-label="Selected application index">
+                  ${FEATURED_PROJECTS.map((p) => `
+                    <a href="#project-${escapeHtml(p.id)}" class="pj-edition-link">
+                      <span class="pj-edition-number">${escapeHtml(p.index)}</span>
+                      <span class="pj-edition-name">${escapeHtml(p.name)}</span>
+                      <span class="pj-edition-arrow" aria-hidden="true">↘</span>
+                    </a>
+                  `).join('')}
+                </nav>
+                <div class="pj-edition-foot">SELECTED WORK · APPLICATION DEVELOPMENT</div>
+              </div>
             </div>
-
-            <nav class="pj-index-strip" aria-label="Featured project index">
-              ${FEATURED_PROJECTS.map(
-                (p) => `
-                <a href="#project-${p.id}" class="pj-index-item">
-                  <span class="pj-idx">${p.index}</span>
-                  <span>${escapeHtml(p.name)}</span>
-                </a>
-              `
-              ).join('')}
-            </nav>
           </section>
 
           <!-- Selected Chapters (Natural Swiss Monograph Reading Flow) -->

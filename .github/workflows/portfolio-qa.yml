@@ -1,0 +1,37 @@
+name: Portfolio branch QA
+on:
+  push:
+    branches: [portfolio-improvements]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: portfolio-qa
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install project dependencies
+        run: npm install --no-audit --no-fund
+      - name: Typecheck
+        run: npm run lint
+      - name: Production build
+        run: npm run build
+      - name: Remove local-only reference assets and verify output
+        run: |
+          rm -rf dist/assets/aistudio
+          test -f dist/index.html
+          test -f dist/robots.txt
+          test -f dist/sitemap.xml
+      - name: Install browser test runner
+        run: |
+          npm install --no-save --package-lock=false --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+      - name: Run local browser QA
+        run: node scripts/qa-browser.mjs

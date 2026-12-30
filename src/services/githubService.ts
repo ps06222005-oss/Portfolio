@@ -2,6 +2,11 @@ import type { GitHubRepoStats } from '../types';
 
 const CACHE_PREFIX = 'pc-gh-repo-v1:';
 const CACHE_TTL_MS = 15 * 60 * 1000;
+const FAILURE_COOLDOWN_MS = 60 * 1000;
+const RATE_LIMIT_COOLDOWN_MS = 5 * 60 * 1000;
+const inFlight = new Map<string, Promise<GitHubRepoStats | null>>();
+const retryAfter = new Map<string, number>();
+let apiCooldownUntil = 0;
 
 interface CachedEntry {
   savedAt: number;
@@ -26,12 +31,14 @@ function sanitizeStats(raw: unknown): GitHubRepoStats | null {
   return { language, stars, updatedAt };
 }
 
-function readCache(slug: string): GitHubRepoStats | null {
+function readCache(slug: string, allowStale = false): GitHubRepoStats | null {
   try {
     const raw = localStorage.getItem(CACHE_PREFIX + slug);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedEntry;
-    if (!parsed || Date.now() - parsed.savedAt > CACHE_TTL_MS) return null;
+    if (!parsed || !Number.isFinite(parsed.savedAt)) return null;
+    const age = Date.now() - parsed.savedAt;
+    if (age < 0 || (!allowStale && age > CACHE_TTL_MS)) return null;
     return sanitizeStats(parsed.stats);
   } catch {
     return null;
@@ -47,30 +54,35 @@ function writeCache(slug: string, stats: GitHubRepoStats) {
   }
 }
 
-/**
- * Optional, unauthenticated public GitHub metadata enrichment.
- * Fails silently and returns null when offline, blocked, or rate-limited
- * so verified supplied project data always renders cleanly.
- */
-export async function fetchOptionalRepoStats(
-  repoSlug: string
-): Promise<GitHubRepoStats | null> {
-  if (!SLUG_PATTERN.test(repoSlug)) return null;
+function deferRequests(res: Response) {
+  const now = Date.now();
+  const retry = res.headers.get('retry-after');
+  const reset = res.headers.get('x-ratelimit-reset');
+  const retryMs = retry === null ? NaN : Number(retry) * 1000;
+  const resetMs = reset === null ? NaN : Number(reset) * 1000 - now;
+  const delay = Math.max(
+    RATE_LIMIT_COOLDOWN_MS,
+    Number.isFinite(retryMs) ? retryMs : 0,
+    Number.isFinite(resetMs) ? resetMs : 0
+  );
+  apiCooldownUntil = Math.max(apiCooldownUntil, now + delay);
+}
 
-  const cached = readCache(repoSlug);
-  if (cached) return cached;
-
-  if (typeof fetch !== 'function') return null;
-
+async function requestStats(slug: string): Promise<GitHubRepoStats | null> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 3800);
-
   try {
-    const res = await fetch(`https://api.github.com/repos/${repoSlug}`, {
+    const res = await fetch(`https://api.github.com/repos/${slug}`, {
       headers: { Accept: 'application/vnd.github+json' },
       signal: controller.signal,
     });
-    if (!res.ok) return null;
+    if (res.status === 403 || res.status === 429 || res.headers.get('x-ratelimit-remaining') === '0') {
+      deferRequests(res);
+    }
+    if (!res.ok) {
+      retryAfter.set(slug, Date.now() + FAILURE_COOLDOWN_MS);
+      return readCache(slug, true);
+    }
     const data = (await res.json()) as {
       language?: unknown;
       stargazers_count?: unknown;
@@ -81,12 +93,33 @@ export async function fetchOptionalRepoStats(
       stars: data.stargazers_count,
       updatedAt: data.pushed_at,
     });
-    if (!stats) return null;
-    writeCache(repoSlug, stats);
+    if (!stats) return readCache(slug, true);
+    retryAfter.delete(slug);
+    writeCache(slug, stats);
     return stats;
   } catch {
-    return null;
+    retryAfter.set(slug, Date.now() + FAILURE_COOLDOWN_MS);
+    return readCache(slug, true);
   } finally {
     window.clearTimeout(timeout);
   }
+}
+
+/** Optional metadata only. Coalesce requests in this page, respect cooldowns,
+ * and retain previously cached metadata if a refresh fails. No credentials. */
+export function fetchOptionalRepoStats(repoSlug: string): Promise<GitHubRepoStats | null> {
+  if (!SLUG_PATTERN.test(repoSlug) || repoSlug.split('/').some((part) => part === '.' || part === '..')) {
+    return Promise.resolve(null);
+  }
+  const slug = repoSlug.toLowerCase();
+  const cached = readCache(slug);
+  if (cached) return Promise.resolve(cached);
+  const pending = inFlight.get(slug);
+  if (pending) return pending;
+  if (typeof fetch !== 'function' || Date.now() < apiCooldownUntil || Date.now() < (retryAfter.get(slug) ?? 0)) {
+    return Promise.resolve(readCache(slug, true));
+  }
+  const request = requestStats(slug).finally(() => inFlight.delete(slug));
+  inFlight.set(slug, request);
+  return request;
 }
